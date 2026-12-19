@@ -6,6 +6,22 @@ local Runtime = require(script.Parent.Runtime)
 
 local OreGenerator = {}
 
+local terrainParams = RaycastParams.new()
+terrainParams.FilterType = Enum.RaycastFilterType.Include
+terrainParams.FilterDescendantsInstances = { Workspace.Terrain }
+terrainParams.IgnoreWater = true
+
+local function findSurface(chunk, candidate)
+	-- The candidate is the empty cell. Its face points away from adjacent rock.
+	local cell = chunk.cellSize
+	local center = Vector3.new(
+		chunk.worldX0 + (candidate.ix - 0.5) * cell,
+		(candidate.iy - 0.5) * cell,
+		chunk.worldZ0 + (candidate.iz - 0.5) * cell
+	)
+	return Workspace:Raycast(center, -candidate.face * cell, terrainParams)
+end
+
 local function weightedSelect(entries, totalWeight, random)
 	local roll = random:NextNumber() * totalWeight
 	local accumulated = 0
@@ -121,10 +137,15 @@ function OreGenerator.ApplyChunk(computed)
 				continue
 			end
 
-			local normal = candidate.face.Unit
+			local hit = findSurface(computed, candidate)
+			if not hit then
+				continue
+			end
+			local normal = hit.Normal
 			local useChest = chestAsset
 				and chestAsset:IsA("Model")
-				and normal.Y == 1
+				and candidate.face.Y == 1
+				and normal.Y >= 0.7
 				and random:NextInteger(1, Config.Ores.ChestChance) == 1
 			local model = (useChest and chestAsset or selected.Model):Clone()
 			local primary = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
@@ -133,36 +154,20 @@ function OreGenerator.ApplyChunk(computed)
 				continue
 			end
 			model.PrimaryPart = primary
-			model.Parent = chunkFolder
-
-			local worldPosition = Vector3.new(
-				computed.worldX0 + (candidate.ix - 1) * computed.cellSize + computed.cellSize / 2,
-				(candidate.iy - 1) * computed.cellSize + computed.cellSize / 2,
-				computed.worldZ0 + (candidate.iz - 1) * computed.cellSize + computed.cellSize / 2
-			)
-			local size = primary.Size
-			local thickness = math.abs(normal.X * size.X)
-				+ math.abs(normal.Y * size.Y)
-				+ math.abs(normal.Z * size.Z)
-			local baseOffset = computed.cellSize * (useChest and 1 or 0.8) + thickness / 2
-			local initialPosition = worldPosition + normal * baseOffset
-
-			local raycastParams = RaycastParams.new()
-			raycastParams.FilterType = Enum.RaycastFilterType.Exclude
-			raycastParams.FilterDescendantsInstances = { chunkFolder }
-			local result = Workspace:Raycast(initialPosition, -normal * (baseOffset + 5), raycastParams)
-			local finalPosition = result and result.Position + normal * (thickness * 0.2) or initialPosition
-
-			-- align the model with the exposed cave face
+			-- Local Y is the mounting axis. Embed the base slightly in uneven terrain.
+			local offset = primary.Size.Y * (useChest and 0.45 or 0.2)
+			local finalPosition = hit.Position + normal * offset
 			local tangent = normal:Cross(Vector3.yAxis)
 			if tangent.Magnitude < 0.001 then
 				tangent = normal:Cross(Vector3.xAxis)
 			end
 			tangent = tangent.Unit
 			local right = tangent:Cross(normal)
-			model:PivotTo(CFrame.fromMatrix(finalPosition, right, normal))
+			-- Place the actual part center even when the asset has a custom pivot.
+			model:PivotTo(CFrame.fromMatrix(finalPosition, right, normal) * primary.PivotOffset)
 			primary.CanCollide = false
 			primary.CastShadow = false
+			model.Parent = chunkFolder
 
 			computed.occ[candidate.ix][candidate.iy][candidate.iz] = 1
 			placed += 1
